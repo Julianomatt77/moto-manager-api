@@ -2,6 +2,7 @@
 
 namespace App\Controller;
 
+use App\Service\KilometrageService;
 use Symfony\Component\Routing\Attribute\Route;
 use App\Entity\Depense;
 use App\Entity\DepenseType;
@@ -47,34 +48,22 @@ class DepenseController extends AbstractController
     #[Route(
         path: '/api/depenses', name: 'app_depenses_new', defaults: ['_api_resource_class' => Depense::class,], methods: ['POST'],
     )]
-    public function new(Request $request, EntityManagerInterface $entityManager, SerializerInterface $serializer, DepenseRepository $depenseRepository): Response
+    public function new(Request $request, EntityManagerInterface $entityManager, SerializerInterface $serializer, KilometrageService $kilometrageService): Response
     {
         $user = $this->annuaire->getUser($request);
         $content = json_decode($request->getContent(), true);
 
-        $lastDepense = $depenseRepository->findLastDepense($user);
-//        dd($lastDepense);
-        if (isset($lastDepense[0])){
-            $lastKilometrage = $lastDepense[0]->getKilometrage() ?? 0;
-        } else {
-            $lastKilometrage = 0;
-        }
-
-
-        if (isset($content['moto'])){
-            $moto_id = $content['moto'];
-            $moto = $entityManager->getRepository(Moto::class)->findOneBy(['id'=>$moto_id, 'user'=>$user]);
-            if (!$moto){
+        if (isset($content['moto'])) {
+            $moto = $entityManager->getRepository(Moto::class)->findOneBy(['id' => $content['moto'], 'user' => $user]);
+            if (!$moto) {
                 return new JsonResponse(['error' => 'La moto introuvable ou ne vous appartient pas'], Response::HTTP_UNAUTHORIZED);
             }
             unset($content['moto']);
         }
 
-
-        if (isset($content['depenseType'])){
-            $depenseType_id = $content['depenseType'];
-            $depenseType = $entityManager->getRepository(DepenseType::class)->findOneBy(['id'=>$depenseType_id, 'user'=>$user]);
-            if (!$depenseType){
+        if (isset($content['depenseType'])) {
+            $depenseType = $entityManager->getRepository(DepenseType::class)->findOneBy(['id' => $content['depenseType'], 'user' => $user]);
+            if (!$depenseType) {
                 return new JsonResponse(['error' => 'Type de dépense introuvable ou ne vous appartient pas'], Response::HTTP_UNAUTHORIZED);
             }
             unset($content['depenseType']);
@@ -83,24 +72,20 @@ class DepenseController extends AbstractController
         // Transforme le contenu JSON en un objet Dépense
         $depense = $serializer->deserialize(json_encode($content), Depense::class, 'json', ['groups' => 'depenses:write']);
 
-        if ($depense->getEssenceConsomme() && $depense->getKmParcouru()){
+        $depense->setUser($user);
+        $depense->setMoto($moto ?? $depense->getMoto());
+        $depense->setDepenseType($depenseType ?? $depense->getDepenseType());
+
+        if ($depense->getEssenceConsomme() && $depense->getKmParcouru()) {
             $conso = ($depense->getEssenceConsomme() * 100) / $depense->getKmParcouru();
             $depense->setConsoMoyenne(round($conso, 2));
         }
 
-        if (!$depense->getKilometrage()) {
-            if ($depense->getKmParcouru()) {
-                $kilometrage = $lastKilometrage + $depense->getKmParcouru();
-                $depense->setKilometrage(round($kilometrage, 2));
-            } else {
-                $depense->setKilometrage(round($lastKilometrage, 2));
-            }
+        if (!$depense->getKilometrage() && $depense->getMoto() && $depense->getDate()) {
+            $last = $kilometrageService->findLast($depense->getMoto(), $depense->getDate());
+            $depense->setKilometrage(round($last + ($depense->getKmParcouru() ?? 0), 2));
         }
 
-        $depense->setUser($user);
-        $depense->setMoto($moto ?? $depense->getMoto());
-        $depense->setDepenseType($depenseType ?? $depense->getDepenseType());
-        // Enregistre en base de données
         $entityManager->persist($depense);
         $entityManager->flush();
 
@@ -123,65 +108,52 @@ class DepenseController extends AbstractController
     #[Route(
         path: '/api/depenses/{id}', name: 'app_depenses_edit', defaults: ['_api_resource_class' => Depense::class,], methods: ['PATCH'],
     )]
-    public function edit(Request $request, Depense $depense, EntityManagerInterface $entityManager, DepenseRepository $depenseRepository, SerializerInterface $serializer): Response
+    public function edit(Request $request, Depense $depense, EntityManagerInterface $entityManager, DepenseRepository $depenseRepository, SerializerInterface $serializer, KilometrageService $kilometrageService): Response
     {
         $user = $this->annuaire->getUser($request);
-        $moto = null;
-        $depenseType = null;
-        $depense = $depenseRepository->findOneBy(['id'=>$depense->getId(), 'user'=>$user]);
+        $depense = $depenseRepository->findOneBy(['id' => $depense->getId(), 'user' => $user]);
 
-        $lastDepense = $depenseRepository->findLastDepense($user);
-        if (isset($lastDepense[0])){
-            $lastKilometrage = $lastDepense[0]->getKilometrage() ?? 0;
-        } else {
-            $lastKilometrage = 0;
-        }
-
-        if ($depense){
-            $content = json_decode($request->getContent(), true);
-
-            // On récupère les id moto et depenseType et on les transforme en objet
-            if (isset($content['moto'])){
-                $moto_id = $content['moto'];
-                $moto = $entityManager->getRepository(Moto::class)->findOneBy(['id'=>$moto_id, 'user'=>$user]);
-                if (!$moto){
-                    return new JsonResponse(['error' => 'La moto introuvable ou ne vous appartient pas'], Response::HTTP_UNAUTHORIZED);
-                }
-                unset($content['moto']);
-            }
-
-            if (isset($content['depenseType'])){
-                $depenseType_id = $content['depenseType'];
-                $depenseType = $entityManager->getRepository(DepenseType::class)->findOneBy(['id'=>$depenseType_id, 'user'=>$user]);
-                if (!$depenseType){
-                    return new JsonResponse(['error' => 'Type de dépense introuvable ou ne vous appartient pas'], Response::HTTP_UNAUTHORIZED);
-                }
-                unset($content['depenseType']);
-            }
-
-            $depense = $serializer->deserialize(json_encode($content), Depense::class, 'json', ['groups' => 'depenses:write', 'object_to_populate' => $depense]);
-
-            if ($depense->getEssenceConsomme() && $depense->getKmParcouru()){
-                $conso = ($depense->getEssenceConsomme() * 100) / $depense->getKmParcouru();
-                $depense->setConsoMoyenne(round($conso, 2));
-            }
-
-            if (!$depense->getKilometrage() && $depense->getKmParcouru()){
-                $kilometrage = $lastKilometrage + $depense->getKmParcouru();
-                $depense->setKilometrage(round($kilometrage,2));
-            }
-            //TODO update kilometrage si changement sur ancienne dépense
-
-            $depense->setMoto($moto ?? $depense->getMoto());
-            $depense->setDepenseType($depenseType ?? $depense->getDepenseType());
-
-            $entityManager->persist($depense);
-            $entityManager->flush();
-
-            return new JsonResponse($serializer->serialize($depense, 'json'), Response::HTTP_OK, [], true);
-        } else {
+        if (!$depense) {
             return new JsonResponse(['error' => 'Dépense introuvable'], Response::HTTP_UNAUTHORIZED);
         }
+
+        $content = json_decode($request->getContent(), true);
+
+        // On récupère les id moto et depenseType et on les transforme en objet
+        if (isset($content['moto'])) {
+            $moto = $entityManager->getRepository(Moto::class)->findOneBy(['id' => $content['moto'], 'user' => $user]);
+            if (!$moto) {
+                return new JsonResponse(['error' => 'La moto introuvable ou ne vous appartient pas'], Response::HTTP_UNAUTHORIZED);
+            }
+            unset($content['moto']);
+        }
+
+        if (isset($content['depenseType'])) {
+            $depenseType = $entityManager->getRepository(DepenseType::class)->findOneBy(['id' => $content['depenseType'], 'user' => $user]);
+            if (!$depenseType) {
+                return new JsonResponse(['error' => 'Type de dépense introuvable ou ne vous appartient pas'], Response::HTTP_UNAUTHORIZED);
+            }
+            unset($content['depenseType']);
+        }
+
+        $depense = $serializer->deserialize(json_encode($content), Depense::class, 'json', ['groups' => 'depenses:write', 'object_to_populate' => $depense]);
+
+        $depense->setMoto($moto ?? $depense->getMoto());
+        $depense->setDepenseType($depenseType ?? $depense->getDepenseType());
+
+        if ($depense->getEssenceConsomme() && $depense->getKmParcouru()) {
+            $conso = ($depense->getEssenceConsomme() * 100) / $depense->getKmParcouru();
+            $depense->setConsoMoyenne(round($conso, 2));
+        }
+
+        if (!$depense->getKilometrage() && $depense->getMoto() && $depense->getDate()) {
+            $last = $kilometrageService->findLast($depense->getMoto(), $depense->getDate(), $depense);
+            $depense->setKilometrage(round($last + ($depense->getKmParcouru() ?? 0), 2));
+        }
+
+        $entityManager->flush();
+
+        return new JsonResponse($serializer->serialize($depense, 'json'), Response::HTTP_OK, [], true);
     }
 
     #[Route(
