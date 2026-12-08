@@ -2,6 +2,7 @@
 
 namespace App\Controller;
 
+use App\Service\KilometrageService;
 use Symfony\Component\Routing\Attribute\Route;
 use App\Entity\Entretien;
 use App\Entity\Moto;
@@ -40,13 +41,13 @@ class EntretienController extends AbstractController
     #[Route(
         path: '/api/entretiens', name: 'app_entretiens_new', defaults: ['_api_resource_class' => Entretien::class,], methods: ['POST'],
     )]
-    public function new(Request $request, EntityManagerInterface $entityManager, SerializerInterface $serializer): Response
+    public function new(Request $request, EntityManagerInterface $entityManager, SerializerInterface $serializer, KilometrageService $kilometrageService): Response
     {
         $user = $this->annuaire->getUser($request);
         $content = json_decode($request->getContent(), true);
 
-        // On récupère les id moto et depenseType et on les transforme en objet
-        $moto_id = $content['moto'];
+        // On récupère l'id de la moto et on le transforme en objet
+        $moto_id = $content['moto'] ?? null;
         unset($content['moto']);
 
         $moto = $entityManager->getRepository(Moto::class)->findOneBy(['id' => $moto_id, 'user' => $user]);
@@ -54,11 +55,15 @@ class EntretienController extends AbstractController
             return new JsonResponse(['error' => 'La moto introuvable ou ne vous appartient pas'], Response::HTTP_UNAUTHORIZED);
         }
 
-        // Transforme le contenu JSON en un objet Dépense
+        // Transforme le contenu JSON en un objet Entretien
         $entretien = $serializer->deserialize(json_encode($content), Entretien::class, 'json', ['groups' => 'entretiens:write']);
 
         $entretien->setUser($user);
         $entretien->setMoto($moto);
+
+        if (!$entretien->getKilometrage() && $entretien->getDate()) {
+            $entretien->setKilometrage($kilometrageService->findLast($moto, $entretien->getDate()));
+        }
 
         $entityManager->persist($entretien);
         $entityManager->flush();
@@ -85,10 +90,9 @@ class EntretienController extends AbstractController
     #[Route(
         path: '/api/entretiens/{id}', name: 'app_entretiens_edit', defaults: ['_api_resource_class' => Entretien::class,], methods: ['PATCH'],
     )]
-    public function edit(Request $request, Entretien $entretien, EntityManagerInterface $entityManager, SerializerInterface $serializer): Response
+    public function edit(Request $request, Entretien $entretien, EntityManagerInterface $entityManager, SerializerInterface $serializer, KilometrageService $kilometrageService): Response
     {
         $user = $this->annuaire->getUser($request);
-        $moto = null;
         $entretien = $this->entretienRepository->findOneBy(['id' => $entretien->getId(), 'user' => $user]);
 
         if (!$entretien) {
@@ -98,8 +102,7 @@ class EntretienController extends AbstractController
         $content = json_decode($request->getContent(), true);
 
         if (isset($content['moto'])) {
-            $moto_id = $content['moto'];
-            $moto = $entityManager->getRepository(Moto::class)->findOneBy(['id' => $moto_id, 'user' => $user]);
+            $moto = $entityManager->getRepository(Moto::class)->findOneBy(['id' => $content['moto'], 'user' => $user]);
             if (!$moto) {
                 return new JsonResponse(['error' => 'La moto introuvable ou ne vous appartient pas'], Response::HTTP_UNAUTHORIZED);
             }
@@ -110,7 +113,10 @@ class EntretienController extends AbstractController
 
         $entretien->setMoto($moto ?? $entretien->getMoto());
 
-        $entityManager->persist($entretien);
+        if (!$entretien->getKilometrage() && $entretien->getMoto() && $entretien->getDate()) {
+            $entretien->setKilometrage($kilometrageService->findLast($entretien->getMoto(), $entretien->getDate(), $entretien));
+        }
+
         $entityManager->flush();
 
         return new JsonResponse($serializer->serialize($entretien, 'json'), Response::HTTP_OK, [], true);
